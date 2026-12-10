@@ -18,3 +18,7 @@ desktop.ini
 # Local scratch
 notes.txt
 *.log
+
+
+# SOPs 
+/SOPs

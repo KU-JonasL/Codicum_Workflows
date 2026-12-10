@@ -51,7 +51,7 @@ def add_parameters(parameters):
 
 #### Meta Data ####
 metadata = {
-    'protocolName': 'Multichannel Spotting Script',
+    'protocolName': 'ZooMS - Plain - Multichannel Spotting Script',
     'apiLevel': '2.22',
     'robotType': 'OT-2',    
     'author': 'Jonas Lauritsen <jonas.lauritsen@sund.ku.dk>',
@@ -63,10 +63,10 @@ def run(protocol: protocol_api.ProtocolContext):
     
     #### Loading Protocol Runtime Parameters ####
     Sample_Number = protocol.params.sample_count
-    Sample_Col = ceil(Sample_Number/8)
+    Sample_Columns = ceil(Sample_Number/8)
     First_Well = protocol.params.first_well
     
-    ## Select the number of the first well
+    ## Select the number of the first well in plate 1
     First_Well_Number = {
         "A1": 0,
         "A2": 8,
@@ -81,8 +81,28 @@ def run(protocol: protocol_api.ProtocolContext):
         "A11": 80,
         "A12": 88
     }
-    First_Well_Number = First_Well_Number[First_Well]
-    FirstPlate_Columns = 12-ceil(First_Well_Number/8)
+
+    First_Well_P1 = First_Well_Number[First_Well]
+    
+    ## Check if number of sample matches available 
+    Available_Wells = (96 - First_Well_P1) + 96
+    if Sample_Number > Available_Wells:
+        raise ValueError(f"sample_count={Sample_Number} is too high for first_well={First_Well}. "
+        f"Maximum available samples from this start position is {Available_Wells}."
+    )
+
+    
+    ## From well number find positions of wells in plates 1 and 2
+    ## If there are more samples than available slots in plate 1
+    if Sample_Number > 96 - First_Well_P1:
+        Last_Well_P1 = 96
+        Last_Well_P2 = Sample_Number - (96 - First_Well_P1)
+
+    ## If there is not more samples than available well in plate 1
+    else:
+        Last_Well_P1 = First_Well_P1 + Sample_Number
+        Last_Well_P2 = 0
+
 
 
     ## Pattern to spot sapmle onto Bruker plate (triplicates, every fourth well)
@@ -91,6 +111,11 @@ def run(protocol: protocol_api.ProtocolContext):
         ['A1','A5','A9'],['A2','A6','A10'],['A3','A7','A11'],['A4','A8','A12'],['A13','A17','A21'],['A14','A18','A22'],['A15','A19','A23'],['A16','A20','A24'],
         ['A1','A5','A9'],['A2','A6','A10'],['A3','A7','A11'],['A4','A8','A12'],['A13','A17','A21'],['A14','A18','A22'],['A15','A19','A23'],['A16','A20','A24']
         ]
+
+    ## Attempt to relocate the tip ejection over the trashbin
+    Trash_Location = [
+        [5,5,0],[-15,0,0],[10,-10,0]
+    ]
 
 
     #### LABWARE SETUP ####
@@ -102,19 +127,25 @@ def run(protocol: protocol_api.ProtocolContext):
     ## Matrix solution - PCR setup
     MatrixRack = protocol.load_labware('opentrons_96_aluminumblock_generic_pcr_strip_200ul',4) 
     
+
+
     #### Load Liquid/ Well Labeling ####
     ## Sample Liquid load
+    ## If there are more samples than available wells in plate 1 - Go to plate 2.
     SampleLiquid = protocol.define_liquid(name = "Sample", description = "Sample matriale for Spotting", display_color = "#FF00F2")
-    if Sample_Col <= FirstPlate_Columns:
-        Sample_Plate1.load_liquid(wells = Sample_Plate1.wells()[First_Well_Number:(First_Well_Number+Sample_Number)], volume = (10), liquid = SampleLiquid)
+    if Sample_Number > 96-First_Well_P1:
+        Sample_Plate1.load_liquid(wells = Sample_Plate1.wells()[First_Well_P1:Last_Well_P1], volume = (10), liquid = SampleLiquid)
+        Sample_Plate2.load_liquid(wells = Sample_Plate2.wells()[0:Last_Well_P2], volume = (10), liquid = SampleLiquid)
     
-    elif Sample_Col > FirstPlate_Columns:
-        Sample_Plate1.load_liquid(wells = Sample_Plate1.columns()[First_Well_Number:FirstPlate_Columns], volume = (10), liquid = SampleLiquid)
-        Sample_Plate2.load_liquid(wells = Sample_Plate2.wells()[0:(Sample_Number-FirstPlate_Columns)], volume = (10), liquid = SampleLiquid)
+    ## If there is less samples than available wells in plate 1.
+    elif Sample_Number <= 96-First_Well_P1:
+        Sample_Plate1.load_liquid(wells = Sample_Plate1.wells()[First_Well_P1:Last_Well_P1], volume = (10), liquid = SampleLiquid)
+    
+    
     
     ## Matrix liquid load
     MatrixLiquid = protocol.define_liquid(name = "Matrix Solution", description = "Matrix Solution for spotting", display_color = "#33FF00")
-    MatrixRack.load_liquid(wells = MatrixRack.wells()[0:8], volume = (Sample_Col*1*3*1.25), liquid = MatrixLiquid) #10 % Overage
+    MatrixRack.load_liquid(wells = MatrixRack.wells()[0:8], volume = (Sample_Columns*1*3*1.25), liquid = MatrixLiquid) #10 % Overage
     
 
 
@@ -127,9 +158,12 @@ def run(protocol: protocol_api.ProtocolContext):
     tiprack_20_6 = protocol.load_labware('opentrons_96_filtertiprack_20ul',11)
     
 
+
     #### PIPETTE SETUP ####
     m20 = protocol.load_instrument('p20_multi_gen2', mount = 'left', tip_racks = ([tiprack_20_1,tiprack_20_2,tiprack_20_3,tiprack_20_4,tiprack_20_5,tiprack_20_6]))
     #p20 = protocol.load_instrument("p20_single_gen2", mount = "right")
+
+
 
     ############################### Lab Work Protocol ###############################
     ## The instructions for the robot to execute.
@@ -145,21 +179,24 @@ def run(protocol: protocol_api.ProtocolContext):
     #protocol_api.head_speed(4500)
 
 
+    ## Seeting the active Sample plate to Sample Plate 1 
+    Sample_Plate = Sample_Plate1
+
     ## Spotting
-    for i in range(Sample_Col):
+    for i in range(Sample_Columns):
+        
         
         ## Select working sample plate, and set the well position ('A' well number)
-        if i <= 11:
-            Sample_Plate = Sample_Plate1
-            Column = i*8
-        elif i > 11:
+        Column_Pos = First_Well_P1 + i*8
+        
+        if Column_Pos >= 96:
             Sample_Plate = Sample_Plate2 
-            Column = (i-12)*8  
+            Column_Pos = Column_Pos - 96
 
         ## Adjust the y-axis pipetting to align from row A to row B. The calling of "B" is currently not possibly for a 384-plate. 4.5 mm is the difference between well centers.
         if i <= 7:
             Position = 0
-        if i > 7:
+        else:
             Position = -4.5 
         
         ## Distribute positions for Sample to Bruker plate
@@ -176,15 +213,18 @@ def run(protocol: protocol_api.ProtocolContext):
             ]
 
         ## Distribute sample in triplicates
-        m20.distribute(volume = 1, source = Sample_Plate.wells()[Column], dest = SpotPosSample, disposal_vol = 1, new_tip = 'once', trash = True )
+
+        m20.distribute(volume = 1, source = Sample_Plate.wells()[Column_Pos].bottom(z = 0.8), dest = SpotPosSample, disposal_vol = 1, new_tip = 'always', trash = True )
 
         ## Add matrix to samples on Bruker plate
         for k in range(3):
-            m20.transfer(volume = 1, source = MatrixRack.wells_by_name()['A1'], dest = SpotPosMatrix[k], new_tip = 'always', trash = True)
+            m20.pick_up_tip()
+            m20.transfer(volume = 1, source = MatrixRack.wells_by_name()['A1'], dest = SpotPosMatrix[k], new_tip = 'never', trash = True)
+            m20.drop_tip(m20.trash_container.top(x = Trash_Location[k][0], y = Trash_Location[k][1]))
         
 	    ## Shake or empty trash bin to avoid tips stacking too high.             
-        if i == 9:
-            protocol.pause("Shake trash bin. Press RESUME when ready")	
+        ##if i == 9:
+        ##    protocol.pause("Shake trash bin. Press RESUME when ready")	
 
 
     ## Spotting completed
